@@ -197,3 +197,26 @@ fn cli_style_beats_config_style() {
         "1\n2\n"
     );
 }
+
+#[test]
+fn flatten_flag() {
+    let input =
+        br#"[{"name":"Bob","address":{"city":"LA","state":"CA"}},{"name":"Al","address":null}]"#;
+    let expected = "\
+name  address.city  address.state  address
+Bob   LA            CA
+Al                                 null
+";
+    for flag in ["-f", "--flatten"] {
+        let out = run_with_stdin(&["-p", flag], input);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    }
+    assert_eq!(
+        run_with_config(
+            r#"{"flatten": true, "plain": true}"#,
+            &["--no-flatten", "-H"]
+        ),
+        "1\n2\n"
+    );
+}

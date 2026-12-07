@@ -34,6 +34,10 @@ struct Args {
     #[arg(short, long, overrides_with = "no_row_lines")]
     row_lines: bool,
 
+    /// Expand nested objects into dotted columns (address.city)
+    #[arg(short, long, overrides_with = "no_flatten")]
+    flatten: bool,
+
     /// Turn off --ascii (e.g. when set in config)
     #[arg(long, overrides_with = "ascii")]
     no_ascii: bool,
@@ -53,6 +57,10 @@ struct Args {
     /// Turn off --row-lines
     #[arg(long, overrides_with = "row_lines")]
     no_row_lines: bool,
+
+    /// Turn off --flatten
+    #[arg(long, overrides_with = "flatten")]
+    no_flatten: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -67,6 +75,8 @@ struct Config {
     no_header: bool,
     #[serde(default)]
     row_lines: bool,
+    #[serde(default)]
+    flatten: bool,
 }
 
 impl Config {
@@ -214,7 +224,10 @@ fn run() -> Result<(), String> {
         }
     };
 
-    let rows = parse_json(&input)?;
+    let mut rows = parse_json(&input)?;
+    if setting(args.flatten, args.no_flatten, config.flatten) {
+        rows = rows.iter().map(flatten_row).collect();
+    }
     let output = render_table(&rows, style, stripe, no_header, row_lines);
     match io::stdout().write_all(output.as_bytes()) {
         // Reader went away (e.g. `grdy | head`); not an error worth reporting
@@ -274,6 +287,36 @@ fn parse_json(input: &str) -> Result<Vec<Value>, String> {
         }
     }
     Ok(rows)
+}
+
+fn flatten_row(row: &Value) -> Value {
+    fn walk(
+        prefix: &str,
+        obj: &serde_json::Map<String, Value>,
+        out: &mut serde_json::Map<String, Value>,
+    ) {
+        for (key, value) in obj {
+            let name = if prefix.is_empty() {
+                key.clone()
+            } else {
+                format!("{}.{}", prefix, key)
+            };
+            match value {
+                Value::Object(inner) if !inner.is_empty() => walk(&name, inner, out),
+                _ => {
+                    out.insert(name, value.clone());
+                }
+            }
+        }
+    }
+    match row {
+        Value::Object(obj) => {
+            let mut out = serde_json::Map::new();
+            walk("", obj, &mut out);
+            Value::Object(out)
+        }
+        _ => row.clone(),
+    }
 }
 
 fn render_table(
@@ -1328,6 +1371,59 @@ mod tests {
         fn row_lines_config() {
             let config: Config = serde_json::from_str(r#"{"row_lines": true}"#).unwrap();
             assert!(config.row_lines);
+        }
+    }
+
+    mod flatten_row {
+        use super::*;
+        use serde_json::json;
+
+        fn keys(v: &Value) -> Vec<&str> {
+            v.as_object().unwrap().keys().map(String::as_str).collect()
+        }
+
+        #[test]
+        fn nested_objects_become_dotted_columns_in_order() {
+            let row = flatten_row(
+                &json!({"name": "Bob", "address": {"city": "LA", "state": "CA"}, "z": 1}),
+            );
+            assert_eq!(
+                keys(&row),
+                vec!["name", "address.city", "address.state", "z"]
+            );
+            assert_eq!(row["address.city"], json!("LA"));
+        }
+
+        #[test]
+        fn deep_nesting() {
+            assert_eq!(
+                flatten_row(&json!({"a": {"b": {"c": 1}}})),
+                json!({"a.b.c": 1})
+            );
+        }
+
+        #[test]
+        fn arrays_are_left_alone() {
+            assert_eq!(
+                flatten_row(&json!({"a": {"tags": [{"x": 1}]}})),
+                json!({"a.tags": [{"x": 1}]})
+            );
+        }
+
+        #[test]
+        fn empty_object_is_kept() {
+            assert_eq!(
+                flatten_row(&json!({"a": {}, "b": {"c": {}}})),
+                json!({"a": {}, "b.c": {}})
+            );
+        }
+
+        #[test]
+        fn later_value_wins_on_collision() {
+            assert_eq!(
+                flatten_row(&json!({"a.b": 1, "a": {"b": 2}})),
+                json!({"a.b": 2})
+            );
         }
     }
 

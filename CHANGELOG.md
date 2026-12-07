@@ -3,7 +3,8 @@
 ## [Unreleased]
 
 ### Added
-- Negating flags `--no-ascii`, `--no-stripe`, `--no-plain`, `--header`, `--no-row-lines` turn off options set in the config file; when a flag and its negation are both given, the last wins
+- `-f, --flatten` (config `flatten`) expands nested objects into dotted columns (`address.city`); arrays and empty objects are left as-is
+- Negating flags `--no-ascii`, `--no-stripe`, `--no-plain`, `--header`, `--no-row-lines`, `--no-flatten` turn off options set in the config file; when a flag and its negation are both given, the last wins
 - `-r, --row-lines` (config `row_lines`) draws a line between rows, or a blank line with `--plain`
 
 ### Changed
