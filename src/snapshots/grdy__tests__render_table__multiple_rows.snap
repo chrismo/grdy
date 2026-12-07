@@ -1,9 +1,9 @@
 ---
 source: src/main.rs
-expression: "render_table(&rows, Style::Unicode, false, false)"
+expression: "render_table(&rows, Style::Unicode, false, false, false)"
 ---
 ╭─────────┬─────╮
-│ name    │ age │
+│  name   │ age │
 ├─────────┼─────┤
 │ Alice   │  30 │
 │ Bob     │  25 │

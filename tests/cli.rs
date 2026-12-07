@@ -115,8 +115,8 @@ fn newlines_in_keys_and_values_render_as_lines() {
         String::from_utf8_lossy(&out.stdout),
         "\
 ╭─────────╮
-│ multi   │
-│ line    │
+│  multi  │
+│  line   │
 ├─────────┤
 │ this    │
 │ is      │

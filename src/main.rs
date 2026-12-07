@@ -560,13 +560,18 @@ fn render_line(
         .iter()
         .enumerate()
         .map(|(i, cell)| {
-            let padding = " ".repeat(widths[i] - display_width(cell));
-            if is_header && stripe && !cell.is_empty() {
-                format!("\x1b[1m{}\x1b[0m{}", cell, padding)
-            } else if numeric[i] && !is_header {
-                format!("{}{}", padding, cell)
+            let pad = widths[i] - display_width(cell);
+            if is_header {
+                let (left, right) = (" ".repeat(pad / 2), " ".repeat(pad - pad / 2));
+                if stripe && !cell.is_empty() {
+                    format!("{}\x1b[1m{}\x1b[0m{}", left, cell, right)
+                } else {
+                    format!("{}{}{}", left, cell, right)
+                }
+            } else if numeric[i] {
+                format!("{}{}", " ".repeat(pad), cell)
             } else {
-                format!("{}{}", cell, padding)
+                format!("{}{}", cell, " ".repeat(pad))
             }
         })
         .collect();
@@ -894,6 +899,34 @@ mod tests {
         }
 
         #[test]
+        fn headers_are_centered() {
+            let rows: Vec<Value> = vec![
+                serde_json::json!({"name": "widget", "qty": 1200}),
+                serde_json::json!({"name": "gadget", "qty": 3}),
+            ];
+            assert_eq!(
+                render_table(&rows, Style::Unicode, false, false, false),
+                "\
+╭────────┬──────╮
+│  name  │ qty  │
+├────────┼──────┤
+│ widget │ 1200 │
+│ gadget │    3 │
+╰────────┴──────╯
+"
+            );
+        }
+
+        #[test]
+        fn headers_centered_per_line_and_outside_bold() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a\nbbb": "xxxxx"})];
+            assert_eq!(
+                render_table(&rows, Style::Plain, true, false, false),
+                "  \x1b[1ma\x1b[0m\n \x1b[1mbbb\x1b[0m\nxxxxx\n"
+            );
+        }
+
+        #[test]
         fn multiline_value() {
             let rows: Vec<Value> = vec![serde_json::json!({"a": "x\nyy", "b": 1})];
             assert_eq!(
@@ -1115,7 +1148,7 @@ mod tests {
             ];
             assert_eq!(
                 render_table(&rows, Style::Plain, false, false, false),
-                "name   age  city\nAlice   30  Austin\nBob      5  NYC\n"
+                "name   age   city\nAlice   30  Austin\nBob      5  NYC\n"
             );
         }
 

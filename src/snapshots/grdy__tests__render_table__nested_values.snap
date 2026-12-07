@@ -1,9 +1,9 @@
 ---
 source: src/main.rs
-expression: "render_table(&rows, Style::Unicode, false, false)"
+expression: "render_table(&rows, Style::Unicode, false, false, false)"
 ---
 ╭───────────┬─────────╮
-│ data      │ meta    │
+│   data    │  meta   │
 ├───────────┼─────────┤
 │ [3 items] │ {1 key} │
 ╰───────────┴─────────╯

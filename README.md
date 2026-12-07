@@ -76,7 +76,7 @@ echo '[
 ```
 ```
 ╭─────────┬───────┬────────┬───────────┬─────────┬───────╮
-│ name    │ role  │ active │ tags      │ meta    │ score │
+│  name   │ role  │ active │   tags    │  meta   │ score │
 ├─────────┼───────┼────────┼───────────┼─────────┼───────┤
 │ Alice   │ admin │ true   │ [2 items] │         │       │
 │ Bob     │ user  │ false  │           │ {1 key} │       │
