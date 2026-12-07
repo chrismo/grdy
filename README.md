@@ -115,7 +115,7 @@ Create `~/.config/grdy/config.json` (or `$XDG_CONFIG_HOME/grdy/config.json`) to 
 }
 ```
 
-CLI flags are combined with config file settings: a flag can turn an option on, but can't turn off one the config enables.
+CLI flags override config file settings. Each option has a negating flag to turn it off for one run: `--no-ascii`, `--no-stripe`, `--no-plain`, `--header`, `--no-row-lines`. When a flag and its negation are both given, the last one wins. A style flag (`--ascii`, `--plain`) also beats the other style set in config.
 
 ## License
 

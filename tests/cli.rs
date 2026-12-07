@@ -134,3 +134,66 @@ fn row_lines_flag() {
         assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n1\n\n2\n");
     }
 }
+
+fn run_with_config(config: &str, args: &[&str]) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("grdy")).unwrap();
+    std::fs::write(dir.path().join("grdy/config.json"), config).unwrap();
+    let mut child = grdy()
+        .env("XDG_CONFIG_HOME", dir.path())
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"[{"a":1},{"a":2}]"#)
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn negating_flags_override_config() {
+    let all_on = r#"{"plain": true, "no_header": true, "row_lines": true}"#;
+    assert_eq!(run_with_config(all_on, &[]), "1\n\n2\n");
+    assert_eq!(run_with_config(all_on, &["--no-row-lines"]), "1\n2\n");
+    assert_eq!(
+        run_with_config(all_on, &["--header", "--no-row-lines"]),
+        "a\n1\n2\n"
+    );
+    assert_eq!(
+        run_with_config(r#"{"plain": true}"#, &["--no-plain"]),
+        "╭───╮\n│ a │\n├───┤\n│ 1 │\n│ 2 │\n╰───╯\n"
+    );
+    assert_eq!(
+        run_with_config(r#"{"ascii": true}"#, &["--no-ascii", "-H"]),
+        "╭───╮\n│ 1 │\n│ 2 │\n╰───╯\n"
+    );
+}
+
+#[test]
+fn last_of_flag_and_negation_wins() {
+    assert_eq!(
+        run_with_config("{}", &["-p", "-H", "--header"]),
+        "a\n1\n2\n"
+    );
+    assert_eq!(run_with_config("{}", &["-p", "--header", "-H"]), "1\n2\n");
+}
+
+#[test]
+fn cli_style_beats_config_style() {
+    assert_eq!(
+        run_with_config(r#"{"plain": true}"#, &["--ascii", "-H"]),
+        "+---+\n| 1 |\n| 2 |\n+---+\n"
+    );
+    assert_eq!(
+        run_with_config(r#"{"ascii": true}"#, &["--plain", "-H"]),
+        "1\n2\n"
+    );
+}

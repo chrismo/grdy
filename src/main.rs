@@ -15,24 +15,44 @@ struct Args {
     file: Option<String>,
 
     /// Use ASCII instead of Unicode box-drawing
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_ascii")]
     ascii: bool,
 
     /// Dim alternate rows for readability
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_stripe")]
     stripe: bool,
 
     /// Aligned columns only, no borders or lines
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_plain")]
     plain: bool,
 
     /// Hide the header row
-    #[arg(short = 'H', long)]
+    #[arg(short = 'H', long, overrides_with = "header")]
     no_header: bool,
 
     /// Draw a line between rows (useful with multi-line cells)
-    #[arg(short, long)]
+    #[arg(short, long, overrides_with = "no_row_lines")]
     row_lines: bool,
+
+    /// Turn off --ascii (e.g. when set in config)
+    #[arg(long, overrides_with = "ascii")]
+    no_ascii: bool,
+
+    /// Turn off --stripe
+    #[arg(long, overrides_with = "stripe")]
+    no_stripe: bool,
+
+    /// Turn off --plain
+    #[arg(long, overrides_with = "plain")]
+    no_plain: bool,
+
+    /// Show the header row (turn off --no-header)
+    #[arg(long, overrides_with = "no_header")]
+    header: bool,
+
+    /// Turn off --row-lines
+    #[arg(long, overrides_with = "row_lines")]
+    no_row_lines: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -147,6 +167,11 @@ const ASCII_CHARS: TableChars = TableChars {
     cross: "+",
 };
 
+/// `on` and `off` are a flag and its negation; clap's overrides_with keeps only the last one given.
+fn setting(on: bool, off: bool, config: bool) -> bool {
+    on || (!off && config)
+}
+
 fn no_color(value: Option<&OsStr>) -> bool {
     value.is_some()
 }
@@ -162,18 +187,21 @@ fn run() -> Result<(), String> {
     let args = Args::parse();
     let config = Config::load();
 
-    // CLI flags override config; suppress ANSI when NO_COLOR is set or stdout is not a tty
-    let style = if args.plain || config.plain {
+    // A style chosen on the command line beats one from config
+    let plain = setting(args.plain, args.no_plain, config.plain && !args.ascii);
+    let ascii = setting(args.ascii, args.no_ascii, config.ascii && !args.plain);
+    let style = if plain {
         Style::Plain
-    } else if args.ascii || config.ascii {
+    } else if ascii {
         Style::Ascii
     } else {
         Style::Unicode
     };
+    // Suppress ANSI when NO_COLOR is set or stdout is not a tty
     let allow_ansi = !no_color(env::var_os("NO_COLOR").as_deref()) && io::stdout().is_terminal();
-    let no_header = args.no_header || config.no_header;
-    let stripe = (args.stripe || config.stripe) && allow_ansi;
-    let row_lines = args.row_lines || config.row_lines;
+    let no_header = setting(args.no_header, args.header, config.no_header);
+    let stripe = setting(args.stripe, args.no_stripe, config.stripe) && allow_ansi;
+    let row_lines = setting(args.row_lines, args.no_row_lines, config.row_lines);
 
     let input = match &args.file {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?,
@@ -1300,6 +1328,26 @@ mod tests {
         fn row_lines_config() {
             let config: Config = serde_json::from_str(r#"{"row_lines": true}"#).unwrap();
             assert!(config.row_lines);
+        }
+    }
+
+    mod setting {
+        use super::*;
+
+        #[test]
+        fn falls_back_to_config() {
+            assert!(setting(false, false, true));
+            assert!(!setting(false, false, false));
+        }
+
+        #[test]
+        fn flag_turns_on() {
+            assert!(setting(true, false, false));
+        }
+
+        #[test]
+        fn negation_turns_off() {
+            assert!(!setting(false, true, true));
         }
     }
 
