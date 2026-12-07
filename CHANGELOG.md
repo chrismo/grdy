@@ -1,6 +1,6 @@
 # Griddy Changelog
 
-## [Unreleased]
+## [0.9.0] - 2026-12-06
 
 ### Added
 - `-f, --flatten` (config `flatten`) expands nested objects into dotted columns (`address.city`); arrays and empty objects are left as-is
