@@ -90,6 +90,7 @@ echo '[
 - `-s, --stripe` - Dim alternate rows for readability
 - `-p, --plain` - Aligned columns only, no borders or lines
 - `-H, --no-header` - Hide the header row
+- `-r, --row-lines` - Draw a line between rows (a blank line with `--plain`); useful with multi-line cells
 
 ### Input formats
 
@@ -98,7 +99,7 @@ echo '[
 - JSONL (newline-delimited JSON)
 
 Arrays must contain only objects. Nested arrays display as `[N items]` and nested objects as `{N keys}` (singular for 1).
-Numeric columns are right-aligned. Control characters in strings (newlines, tabs) are shown escaped (`\n`, `\t`).
+Numeric columns are right-aligned. Newlines in strings and keys render as multi-line cells. Other control characters (e.g. tabs) are shown escaped (`\t`).
 
 ### Configuration
 
@@ -109,7 +110,8 @@ Create `~/.config/grdy/config.json` (or `$XDG_CONFIG_HOME/grdy/config.json`) to 
   "ascii": false,
   "stripe": false,
   "plain": false,
-  "no_header": false
+  "no_header": false,
+  "row_lines": false
 }
 ```
 

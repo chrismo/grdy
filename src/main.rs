@@ -29,6 +29,10 @@ struct Args {
     /// Hide the header row
     #[arg(short = 'H', long)]
     no_header: bool,
+
+    /// Draw a line between rows (useful with multi-line cells)
+    #[arg(short, long)]
+    row_lines: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -41,6 +45,8 @@ struct Config {
     plain: bool,
     #[serde(default)]
     no_header: bool,
+    #[serde(default)]
+    row_lines: bool,
 }
 
 impl Config {
@@ -167,6 +173,7 @@ fn run() -> Result<(), String> {
     let allow_ansi = !no_color(env::var_os("NO_COLOR").as_deref()) && io::stdout().is_terminal();
     let no_header = args.no_header || config.no_header;
     let stripe = (args.stripe || config.stripe) && allow_ansi;
+    let row_lines = args.row_lines || config.row_lines;
 
     let input = match &args.file {
         Some(path) => std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?,
@@ -180,7 +187,7 @@ fn run() -> Result<(), String> {
     };
 
     let rows = parse_json(&input)?;
-    let output = render_table(&rows, style, stripe, no_header);
+    let output = render_table(&rows, style, stripe, no_header, row_lines);
     match io::stdout().write_all(output.as_bytes()) {
         // Reader went away (e.g. `grdy | head`); not an error worth reporting
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
@@ -241,7 +248,13 @@ fn parse_json(input: &str) -> Result<Vec<Value>, String> {
     Ok(rows)
 }
 
-fn render_table(rows: &[Value], style: Style, stripe: bool, no_header: bool) -> String {
+fn render_table(
+    rows: &[Value],
+    style: Style,
+    stripe: bool,
+    no_header: bool,
+    row_lines: bool,
+) -> String {
     if rows.is_empty() {
         return String::new();
     }
@@ -265,10 +278,11 @@ fn render_table(rows: &[Value], style: Style, stripe: bool, no_header: bool) -> 
 
     // Build cells, widths, and numeric detection in one pass. A column is numeric
     // when it has at least one number and every other present value is null.
+    let headers: Vec<String> = columns.iter().map(|c| escape_control_chars(c)).collect();
     let mut widths: Vec<usize> = if no_header {
         vec![0; columns.len()]
     } else {
-        columns.iter().map(|c| display_width(c)).collect()
+        headers.iter().map(|h| cell_width(h)).collect()
     };
     let mut has_number = vec![false; columns.len()];
     let mut has_non_number = vec![false; columns.len()];
@@ -285,7 +299,7 @@ fn render_table(rows: &[Value], style: Style, stripe: bool, no_header: bool) -> 
                     Some(_) => has_non_number[i] = true,
                 }
                 let cell = value.map(format_value).unwrap_or_default();
-                widths[i] = widths[i].max(display_width(&cell));
+                widths[i] = widths[i].max(cell_width(&cell));
                 cell
             })
             .collect();
@@ -303,6 +317,11 @@ fn render_table(rows: &[Value], style: Style, stripe: bool, no_header: bool) -> 
         Style::Plain => None,
     };
 
+    let divider = match chars {
+        Some(chars) => render_rule(&widths, chars, chars.left_tee, chars.cross, chars.right_tee),
+        None => String::new(),
+    };
+
     let mut output = String::new();
     if let Some(chars) = chars {
         output.push_str(&render_rule(
@@ -315,19 +334,14 @@ fn render_table(rows: &[Value], style: Style, stripe: bool, no_header: bool) -> 
     }
     if !no_header {
         output.push_str(&render_row(
-            &columns, &widths, &numeric, chars, stripe, None,
+            &headers, &widths, &numeric, chars, stripe, None,
         ));
-        if let Some(chars) = chars {
-            output.push_str(&render_rule(
-                &widths,
-                chars,
-                chars.left_tee,
-                chars.cross,
-                chars.right_tee,
-            ));
-        }
+        output.push_str(&divider);
     }
     for (i, row) in table_data.iter().enumerate() {
+        if row_lines && i > 0 {
+            output.push_str(if chars.is_some() { &divider } else { "\n" });
+        }
         output.push_str(&render_row(row, &widths, &numeric, chars, stripe, Some(i)));
     }
     if let Some(chars) = chars {
@@ -401,17 +415,104 @@ fn plural(n: usize, noun: &str) -> String {
     }
 }
 
-/// Escapes control characters that would break table layout, keeping ESC for ANSI styling.
+fn cell_width(s: &str) -> usize {
+    s.split('\n').map(display_width).max().unwrap_or(0)
+}
+
+/// Unicode mandatory line breaks (UAX #14 BK/CR/LF/NL), other than CRLF.
+fn is_line_break(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Normalizes line breaks to `\n` and escapes other control characters except ESC (ANSI styling).
 fn escape_control_chars(s: &str) -> String {
-    s.chars()
+    s.replace("\r\n", "\n")
+        .chars()
         .map(|c| {
-            if c.is_control() && c != '\x1b' {
+            if is_line_break(c) {
+                "\n".to_string()
+            } else if c.is_control() && c != '\x1b' {
                 c.escape_default().to_string()
             } else {
                 c.to_string()
             }
         })
         .collect()
+}
+
+const SGR_RESET: &str = "\x1b[0m";
+const LINK_CLOSE: &str = "\x1b]8;;\x1b\\";
+
+/// SGR styling and OSC 8 hyperlinks open at a line break are closed at the end of
+/// that line and reopened on the next, so they don't bleed into padding and borders.
+fn split_cell_lines(s: &str) -> Vec<String> {
+    let mut sgr = String::new();
+    let mut link: Option<String> = None;
+    s.split('\n')
+        .map(|line| {
+            let mut out = format!("{}{}", sgr, link.as_deref().unwrap_or(""));
+            out.push_str(line);
+            track_ansi_state(line, &mut sgr, &mut link);
+            if link.is_some() {
+                out.push_str(LINK_CLOSE);
+            }
+            if !sgr.is_empty() {
+                out.push_str(SGR_RESET);
+            }
+            out
+        })
+        .collect()
+}
+
+fn track_ansi_state(line: &str, sgr: &mut String, link: &mut Option<String>) {
+    let mut rest = line;
+    while let Some(pos) = rest.find('\x1b') {
+        rest = &rest[pos..];
+        let len = ansi_sequence_len(rest);
+        let seq = &rest[..len];
+        if let Some(params) = seq.strip_prefix("\x1b[").and_then(|p| p.strip_suffix('m')) {
+            let first = params.split(';').next().unwrap_or("");
+            if first.trim_start_matches('0').is_empty() {
+                sgr.clear();
+            }
+            if params.contains(|c: char| c != '0' && c != ';') {
+                sgr.push_str(seq);
+            }
+        } else if let Some(body) = seq.strip_prefix("\x1b]8;") {
+            let uri = body
+                .trim_end_matches('\x07')
+                .trim_end_matches("\x1b\\")
+                .split_once(';')
+                .map_or("", |(_, uri)| uri);
+            *link = (!uri.is_empty()).then(|| seq.to_string());
+        }
+        rest = &rest[len..];
+    }
+}
+
+/// `s` must start with ESC.
+fn ansi_sequence_len(s: &str) -> usize {
+    let mut chars = s.char_indices().skip(1);
+    match chars.next() {
+        Some((_, '[')) => chars
+            .find(|(_, c)| ('\x40'..='\x7e').contains(c))
+            .map_or(s.len(), |(i, c)| i + c.len_utf8()),
+        Some((_, ']')) => {
+            let mut prev_esc = false;
+            for (i, c) in chars {
+                if c == '\x07' || (prev_esc && c == '\\') {
+                    return i + 1;
+                }
+                prev_esc = c == '\x1b';
+            }
+            s.len()
+        }
+        Some((i, c)) => i + c.len_utf8(),
+        None => 1,
+    }
 }
 
 /// Renders a horizontal rule: `left`, then each column's span joined by `mid`, then `right`.
@@ -431,6 +532,27 @@ fn render_row(
     stripe: bool,
     row_index: Option<usize>,
 ) -> String {
+    let split: Vec<Vec<String>> = cells.iter().map(|c| split_cell_lines(c)).collect();
+    let height = split.iter().map(Vec::len).max().unwrap_or(1);
+    (0..height)
+        .map(|n| {
+            let line: Vec<&str> = split
+                .iter()
+                .map(|lines| lines.get(n).map_or("", String::as_str))
+                .collect();
+            render_line(&line, widths, numeric, chars, stripe, row_index)
+        })
+        .collect()
+}
+
+fn render_line(
+    cells: &[&str],
+    widths: &[usize],
+    numeric: &[bool],
+    chars: Option<&TableChars>,
+    stripe: bool,
+    row_index: Option<usize>,
+) -> String {
     let is_header = row_index.is_none();
     let dim = stripe && row_index.is_some_and(|i| i % 2 == 1);
 
@@ -439,7 +561,7 @@ fn render_row(
         .enumerate()
         .map(|(i, cell)| {
             let padding = " ".repeat(widths[i] - display_width(cell));
-            if is_header && stripe {
+            if is_header && stripe && !cell.is_empty() {
                 format!("\x1b[1m{}\x1b[0m{}", cell, padding)
             } else if numeric[i] && !is_header {
                 format!("{}{}", padding, cell)
@@ -572,10 +694,101 @@ mod tests {
         }
 
         #[test]
-        fn string_control_chars_escaped() {
+        fn string_control_chars_escaped_except_newline() {
             assert_eq!(
-                format_value(&serde_json::json!("a\nb\tc\rd\u{1}")),
-                r"a\nb\tc\rd\u{1}"
+                format_value(&serde_json::json!("a\nb\tc\u{1}")),
+                "a\nb\\tc\\u{1}"
+            );
+        }
+
+        #[test]
+        fn string_crlf_becomes_newline() {
+            assert_eq!(format_value(&serde_json::json!("a\r\nb")), "a\nb");
+        }
+
+        #[test]
+        fn string_unicode_mandatory_breaks_become_newlines() {
+            assert_eq!(
+                format_value(&serde_json::json!(
+                    "a\rb\u{85}c\u{2028}d\u{2029}e\u{b}f\u{c}g"
+                )),
+                "a\nb\nc\nd\ne\nf\ng"
+            );
+        }
+    }
+
+    mod split_cell_lines {
+        use super::*;
+
+        #[test]
+        fn plain_text() {
+            assert_eq!(split_cell_lines("a\nb"), vec!["a", "b"]);
+        }
+
+        #[test]
+        fn trailing_newline_keeps_blank_line() {
+            assert_eq!(split_cell_lines("a\n"), vec!["a", ""]);
+        }
+
+        #[test]
+        fn color_spanning_newline_is_closed_and_reopened() {
+            assert_eq!(
+                split_cell_lines("\x1b[31mred\nblue\x1b[0m"),
+                vec!["\x1b[31mred\x1b[0m", "\x1b[31mblue\x1b[0m"]
+            );
+        }
+
+        #[test]
+        fn color_closed_before_newline_is_not_carried() {
+            assert_eq!(
+                split_cell_lines("\x1b[31mred\x1b[0m\nplain"),
+                vec!["\x1b[31mred\x1b[0m", "plain"]
+            );
+        }
+
+        #[test]
+        fn stacked_colors_are_all_carried() {
+            assert_eq!(
+                split_cell_lines("\x1b[1m\x1b[31mx\ny"),
+                vec!["\x1b[1m\x1b[31mx\x1b[0m", "\x1b[1m\x1b[31my\x1b[0m"]
+            );
+        }
+
+        #[test]
+        fn reset_with_params_starts_fresh_state() {
+            assert_eq!(
+                split_cell_lines("\x1b[31m\x1b[0;32mx\ny"),
+                vec!["\x1b[31m\x1b[0;32mx\x1b[0m", "\x1b[0;32my\x1b[0m"]
+            );
+        }
+
+        #[test]
+        fn zero_padded_reset_clears_state() {
+            assert_eq!(
+                split_cell_lines("\x1b[31mx\x1b[00m\ny"),
+                vec!["\x1b[31mx\x1b[00m", "y"]
+            );
+        }
+
+        #[test]
+        fn hyperlink_spanning_newline_is_closed_and_reopened() {
+            assert_eq!(
+                split_cell_lines("\x1b]8;;http://x.io\x1b\\one\ntwo\x1b]8;;\x1b\\"),
+                vec![
+                    "\x1b]8;;http://x.io\x1b\\one\x1b]8;;\x1b\\",
+                    "\x1b]8;;http://x.io\x1b\\two\x1b]8;;\x1b\\"
+                ]
+            );
+        }
+
+        #[test]
+        fn hyperlink_with_bel_terminator() {
+            assert_eq!(
+                split_cell_lines("\x1b]8;;http://x.io\x07one\ntwo\x1b]8;;\x07"),
+                vec![
+                    "\x1b]8;;http://x.io\x07one\x1b]8;;\x1b\\",
+                    "\x1b]8;;http://x.io\x07two\x1b]8;;\x07"
+                ]
             );
         }
 
@@ -661,15 +874,151 @@ mod tests {
                 serde_json::json!({"value": null}),
             ];
             assert_eq!(
-                render_table(&rows, Style::Plain, false, false),
+                render_table(&rows, Style::Plain, false, false, false),
                 "value\nnull\nnull\n"
             );
         }
 
         #[test]
+        fn multiline_value() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a": "x\nyy", "b": 1})];
+            assert_eq!(
+                render_table(&rows, Style::Unicode, false, false, false),
+                "\
+╭────┬───╮
+│ a  │ b │
+├────┼───┤
+│ x  │ 1 │
+│ yy │   │
+╰────┴───╯
+"
+            );
+        }
+
+        #[test]
+        fn multiline_header() {
+            let rows: Vec<Value> = vec![serde_json::json!({"k\ney": 1, "a\tb": 2})];
+            assert_eq!(
+                render_table(&rows, Style::Unicode, false, false, false),
+                "\
+╭────┬──────╮
+│ k  │ a\\tb │
+│ ey │      │
+├────┼──────┤
+│  1 │    2 │
+╰────┴──────╯
+"
+            );
+        }
+
+        #[test]
+        fn multiline_value_color_does_not_bleed_into_border() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a": "\x1b[31mred\nblue\x1b[0m"})];
+            let output = render_table(&rows, Style::Unicode, false, true, false);
+            assert_eq!(
+                output,
+                "\
+╭──────╮
+│ \x1b[31mred\x1b[0m  │
+│ \x1b[31mblue\x1b[0m │
+╰──────╯
+"
+            );
+        }
+
+        #[test]
+        fn multiline_header_striped_plain_has_no_trailing_whitespace() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a\nb": 1, "c": 2})];
+            let output = render_table(&rows, Style::Plain, true, false, false);
+            assert_eq!(
+                output,
+                "\x1b[1ma\x1b[0m  \x1b[1mc\x1b[0m\n\x1b[1mb\x1b[0m\n1  2\n"
+            );
+        }
+
+        #[test]
+        fn row_lines_between_rows() {
+            let rows: Vec<Value> = vec![
+                serde_json::json!({"a": "x\ny", "n": 1}),
+                serde_json::json!({"a": "z", "n": 22}),
+            ];
+            assert_eq!(
+                render_table(&rows, Style::Unicode, false, false, true),
+                "\
+╭───┬────╮
+│ a │ n  │
+├───┼────┤
+│ x │  1 │
+│ y │    │
+├───┼────┤
+│ z │ 22 │
+╰───┴────╯
+"
+            );
+        }
+
+        #[test]
+        fn row_lines_single_row_has_no_extra_rule() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a": 1})];
+            assert_eq!(
+                render_table(&rows, Style::Ascii, false, false, true),
+                "+---+\n| a |\n+---+\n| 1 |\n+---+\n"
+            );
+        }
+
+        #[test]
+        fn row_lines_no_header() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a": 1}), serde_json::json!({"a": 2})];
+            assert_eq!(
+                render_table(&rows, Style::Ascii, false, true, true),
+                "+---+\n| 1 |\n+---+\n| 2 |\n+---+\n"
+            );
+        }
+
+        #[test]
+        fn row_lines_plain_uses_blank_line() {
+            let rows: Vec<Value> = vec![
+                serde_json::json!({"a": "x\ny"}),
+                serde_json::json!({"a": "z"}),
+            ];
+            assert_eq!(
+                render_table(&rows, Style::Plain, false, false, true),
+                "a\nx\ny\n\nz\n"
+            );
+        }
+
+        #[test]
+        fn multiline_value_plain() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a": "x\ny", "b": 1})];
+            assert_eq!(
+                render_table(&rows, Style::Plain, false, false, false),
+                "a  b\nx  1\ny\n"
+            );
+        }
+
+        #[test]
+        fn multiline_value_trailing_newline_keeps_blank_line() {
+            let rows: Vec<Value> = vec![serde_json::json!({"a": "x\n"})];
+            assert_eq!(
+                render_table(&rows, Style::Plain, false, false, false),
+                "a\nx\n\n"
+            );
+        }
+
+        #[test]
+        fn multiline_value_striped_dims_each_line() {
+            let rows: Vec<Value> = vec![
+                serde_json::json!({"a": "1"}),
+                serde_json::json!({"a": "x\ny"}),
+            ];
+            let output = render_table(&rows, Style::Plain, true, true, false);
+            assert_eq!(output, "1\n\x1b[2mx\x1b[0m\n\x1b[2my\x1b[0m\n");
+        }
+
+        #[test]
         fn zwj_emoji_header() {
             let rows: Vec<Value> = vec![serde_json::json!({"👨‍👩‍👧": 1})];
-            assert_aligned(&render_table(&rows, Style::Unicode, false, false));
+            assert_aligned(&render_table(&rows, Style::Unicode, false, false, false));
         }
 
         #[test]
@@ -678,25 +1027,25 @@ mod tests {
                 serde_json::json!({"a": "❤️", "b": 1}),
                 serde_json::json!({"a": "xx", "b": 2}),
             ];
-            assert_aligned(&render_table(&rows, Style::Unicode, false, false));
+            assert_aligned(&render_table(&rows, Style::Unicode, false, false, false));
         }
 
         #[test]
         fn empty_input() {
             let rows: Vec<Value> = vec![];
-            assert_eq!(render_table(&rows, Style::Unicode, false, false), "");
+            assert_eq!(render_table(&rows, Style::Unicode, false, false, false), "");
         }
 
         #[test]
         fn single_row() {
             let rows: Vec<Value> = vec![serde_json::json!({"name": "Alice", "age": 30})];
-            assert_snapshot!(render_table(&rows, Style::Unicode, false, false));
+            assert_snapshot!(render_table(&rows, Style::Unicode, false, false, false));
         }
 
         #[test]
         fn single_row_ascii() {
             let rows: Vec<Value> = vec![serde_json::json!({"name": "Alice", "age": 30})];
-            assert_snapshot!(render_table(&rows, Style::Ascii, false, false));
+            assert_snapshot!(render_table(&rows, Style::Ascii, false, false, false));
         }
 
         #[test]
@@ -706,7 +1055,7 @@ mod tests {
                 serde_json::json!({"name": "Bob", "age": 25}),
                 serde_json::json!({"name": "Charlie", "age": 35}),
             ];
-            assert_snapshot!(render_table(&rows, Style::Unicode, false, false));
+            assert_snapshot!(render_table(&rows, Style::Unicode, false, false, false));
         }
 
         #[test]
@@ -717,7 +1066,7 @@ mod tests {
                 serde_json::json!({"name": "Charlie", "age": 35}),
                 serde_json::json!({"name": "Diana", "age": 28}),
             ];
-            assert_snapshot!(render_table(&rows, Style::Unicode, true, false));
+            assert_snapshot!(render_table(&rows, Style::Unicode, true, false, false));
         }
 
         #[test]
@@ -727,14 +1076,14 @@ mod tests {
                 serde_json::json!({"b": 2}),
                 serde_json::json!({"a": 3, "b": 4}),
             ];
-            assert_snapshot!(render_table(&rows, Style::Unicode, false, false));
+            assert_snapshot!(render_table(&rows, Style::Unicode, false, false, false));
         }
 
         #[test]
         fn preserves_key_order() {
             // Keys are in non-alphabetical order in the JSON; columns should match input order
             let rows = parse_json(r#"[{"zebra": 1, "apple": 2, "mango": 3}]"#).unwrap();
-            let output = render_table(&rows, Style::Ascii, false, false);
+            let output = render_table(&rows, Style::Ascii, false, false, false);
             let header_line = output.lines().nth(1).unwrap();
             let headers: Vec<&str> = header_line
                 .split('|')
@@ -751,7 +1100,7 @@ mod tests {
                 serde_json::json!({"name": "Bob", "age": 5, "city": "NYC"}),
             ];
             assert_eq!(
-                render_table(&rows, Style::Plain, false, false),
+                render_table(&rows, Style::Plain, false, false, false),
                 "name   age  city\nAlice   30  Austin\nBob      5  NYC\n"
             );
         }
@@ -762,7 +1111,7 @@ mod tests {
                 serde_json::json!({"name": "Alice", "age": 30}),
                 serde_json::json!({"name": "Bob", "age": 25}),
             ];
-            assert_snapshot!(render_table(&rows, Style::Plain, true, false));
+            assert_snapshot!(render_table(&rows, Style::Plain, true, false, false));
         }
 
         #[test]
@@ -772,7 +1121,7 @@ mod tests {
                 serde_json::json!({"name": "Bob", "age": 5}),
             ];
             assert_eq!(
-                render_table(&rows, Style::Unicode, false, true),
+                render_table(&rows, Style::Unicode, false, true, false),
                 "╭───────┬────╮\n│ Alice │ 30 │\n│ Bob   │  5 │\n╰───────┴────╯\n"
             );
         }
@@ -784,7 +1133,7 @@ mod tests {
                 serde_json::json!({"name": "Bob", "age": 5}),
             ];
             assert_eq!(
-                render_table(&rows, Style::Plain, false, true),
+                render_table(&rows, Style::Plain, false, true, false),
                 "Alice  30\nBob     5\n"
             );
         }
@@ -792,7 +1141,7 @@ mod tests {
         #[test]
         fn nested_values() {
             let rows: Vec<Value> = vec![serde_json::json!({"data": [1, 2, 3], "meta": {"x": 1}})];
-            assert_snapshot!(render_table(&rows, Style::Unicode, false, false));
+            assert_snapshot!(render_table(&rows, Style::Unicode, false, false, false));
         }
 
         #[test]
@@ -803,7 +1152,7 @@ mod tests {
                 serde_json::json!({"status": green, "name": "api-server"}),
                 serde_json::json!({"status": red, "name": "db-worker"}),
             ];
-            assert_snapshot!(render_table(&rows, Style::Ascii, false, false));
+            assert_snapshot!(render_table(&rows, Style::Ascii, false, false, false));
         }
     }
 
@@ -897,6 +1246,13 @@ mod tests {
             let config: Config = serde_json::from_str(r#"{"ascii": true}"#).unwrap();
             assert!(config.ascii);
             assert!(!config.stripe);
+            assert!(!config.row_lines);
+        }
+
+        #[test]
+        fn row_lines_config() {
+            let config: Config = serde_json::from_str(r#"{"row_lines": true}"#).unwrap();
+            assert!(config.row_lines);
         }
     }
 

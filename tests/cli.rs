@@ -106,3 +106,31 @@ fn invalid_config_warns_and_uses_defaults() {
     assert!(stderr(&out).contains("config.json"), "{}", stderr(&out));
     assert!(String::from_utf8_lossy(&out.stdout).contains("╭"));
 }
+
+#[test]
+fn newlines_in_keys_and_values_render_as_lines() {
+    let out = run_with_stdin(&[], br#"{"multi\nline":"this\nis\nawesome"}"#);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "\
+╭─────────╮
+│ multi   │
+│ line    │
+├─────────┤
+│ this    │
+│ is      │
+│ awesome │
+╰─────────╯
+"
+    );
+}
+
+#[test]
+fn row_lines_flag() {
+    for flag in ["-r", "--row-lines"] {
+        let out = run_with_stdin(&["-p", flag], br#"[{"a":1},{"a":2}]"#);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "a\n1\n\n2\n");
+    }
+}
