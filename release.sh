@@ -15,6 +15,11 @@ if [[ ! $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     exit 1
 fi
 
+if [ ! -t 0 ]; then
+    echo "Error: release.sh asks for confirmation; run it from an interactive terminal" >&2
+    exit 1
+fi
+
 # Refuse before changing anything if the tag is already taken
 if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null || git ls-remote --exit-code --tags origin "$TAG" >/dev/null; then
     echo "Error: tag $TAG already exists" >&2
