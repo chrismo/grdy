@@ -6,6 +6,7 @@
 - `-r, --row-lines` (config `row_lines`) draws a line between rows, or a blank line with `--plain`
 
 ### Changed
+- Numbers display as written in the input: trailing zeros are kept (`1.2000`) and large integers aren't rounded. Exponents get an explicit sign (`1E3` shows as `1e+3`)
 - Newlines in values and keys (column headers) render as real line breaks; the row grows taller instead of showing `\n`. CRLF, lone CR, and other Unicode line breaks (NEL, U+2028, U+2029, VT, FF) count as newlines. ANSI colors and hyperlinks that span a line break are closed and reopened per line so they don't bleed into borders
 
 ## [0.8.0] - 2026-10-10

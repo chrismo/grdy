@@ -689,6 +689,20 @@ mod tests {
         }
 
         #[test]
+        fn number_preserves_input_text() {
+            for text in ["1.2000", "1.5e-7", "-0.0", "123456789012345678901234567890"] {
+                let v: Value = serde_json::from_str(text).unwrap();
+                assert_eq!(format_value(&v), text);
+            }
+        }
+
+        #[test]
+        fn number_exponent_gets_explicit_sign() {
+            let v: Value = serde_json::from_str("1E3").unwrap();
+            assert_eq!(format_value(&v), "1e+3");
+        }
+
+        #[test]
         fn string() {
             assert_eq!(format_value(&serde_json::json!("hello")), "hello");
         }
